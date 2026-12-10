@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Universal Linux admin/network toolkit installer.
+# Install only: NEVER update or upgrade the OS or any existing packages.
 # Supports Debian/Ubuntu, Arch family, RHEL/Fedora family and openSUSE.
 set -Eeuo pipefail
 
@@ -8,24 +9,22 @@ export DEBIAN_FRONTEND=noninteractive
 
 usage() {
   cat <<'HELP'
-Usage: sudo bash linux-toolkit-install.sh [--skip-upgrade] [--help]
+Usage: sudo bash main.sh [--help]
 
-  --skip-upgrade  Refresh repositories but do not upgrade installed packages.
-                  On Arch, do not refresh sync databases (avoids partial upgrades).
-  --help          Print this help.
+Installs missing admin/network tools from already configured repositories,
+using existing package indexes. No OS upgrade, installed-package upgrade,
+repository refresh, or automatic EPEL setup is performed.
+No upgrade flags are supported.
 
-Installs packages only from repositories already configured on the system,
-except that it attempts to enable epel-release on supported EL systems.
-Missing packages are reported instead of aborting the installation.
+Unsafe/unavailable packages are skipped. The combined transaction is
+checked before installation; on an unsafe combined plan, nothing is installed.
 HELP
 }
 
-SKIP_UPGRADE=0
 for arg in "$@"; do
   case "$arg" in
-    --skip-upgrade) SKIP_UPGRADE=1 ;;
     --help|-h) usage; exit 0 ;;
-    *) printf 'Unknown option: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
+    *) printf 'Unsupported option: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
   esac
 done
 
@@ -73,51 +72,10 @@ fi
 info "Distribution: $DISTRO"
 info "Package manager: $PM"
 
-refresh_and_upgrade() {
-  case "$PM" in
-    apt)
-      apt-get update
-      if (( ! SKIP_UPGRADE )); then apt-get upgrade -y; fi
-      ;;
-    pacman)
-      if (( ! SKIP_UPGRADE )); then
-        pacman -Syu --noconfirm
-      else
-        warn 'Arch: using existing pacman sync databases (no pacman -Sy to avoid partial upgrades).'
-      fi
-      ;;
-    dnf|yum)
-      if (( SKIP_UPGRADE )); then "$PM" makecache -y
-      else "$PM" upgrade -y
-      fi
-      ;;
-    zypper)
-      zypper --non-interactive refresh
-      if (( ! SKIP_UPGRADE )); then zypper --non-interactive update; fi
-      ;;
-  esac
-}
+info 'Install-only mode. No system upgrade, installed-package upgrade, or repo refresh.'
+info 'Using existing configured repositories and package indexes.'
 
-info 'Refreshing package metadata / updating installed packages...'
-refresh_and_upgrade
-
-# EPEL is for Enterprise Linux, not Fedora/Arch/Debian/openSUSE.
-case "$ID" in
-  rhel|rocky|almalinux|centos|ol|eurolinux|cloudlinux)
-    if [[ "$PM" == dnf || "$PM" == yum ]]; then
-      if rpm -q epel-release >/dev/null 2>&1; then
-        info 'EPEL already installed.'
-      elif "$PM" install -y epel-release; then
-        info 'EPEL enabled.'
-        "$PM" makecache -y || warn 'Could not refresh EPEL metadata.'
-      else
-        warn 'Could not install epel-release from configured repositories; continuing.'
-      fi
-    fi
-    ;;
-esac
-
-# Logical names based on the original RHEL package list.
+# Logical package names; automatic updater packages are deliberately excluded.
 PACKAGES=(
   git git-lfs tmux htop btop fastfetch vim nano wget curl
   zip unzip tar tree jq rsync bash-completion bind-utils whois
@@ -126,7 +84,6 @@ PACKAGES=(
   strace ltrace ncdu duf smartmontools nvme-cli lm_sensors
   pciutils usbutils dmidecode parted lvm2 openssl ca-certificates
   chrony logrotate policycoreutils-python-utils audit tuned sos
-  dnf-automatic
 )
 
 # Return ordered candidate package names for a given distribution family.
@@ -178,12 +135,6 @@ candidates_for() {
         apt|pacman) echo 'sosreport sos' ;;
         *) echo 'sos' ;;
       esac ;;
-    dnf-automatic)
-      case "$PM" in
-        apt) echo 'unattended-upgrades' ;;
-        pacman|zypper) echo '' ;;
-        *) echo 'dnf-automatic' ;;
-      esac ;;
     policycoreutils-python-utils)
       case "$PM" in
         pacman) echo '' ;;
@@ -205,72 +156,126 @@ is_installed() {
 in_repository() {
   local pkg="$1"
   case "$PM" in
-    apt) apt-cache show "$pkg" 2>/dev/null | grep '^Package: ' >/dev/null ;;
+    apt) apt-cache show "$pkg" 2>/dev/null | grep -q '^Package: ' ;;
     pacman) pacman -Si "$pkg" >/dev/null 2>&1 ;;
-    dnf|yum) "$PM" -q info "$pkg" >/dev/null 2>&1 ;;
-    zypper) zypper --non-interactive info "$pkg" >/dev/null 2>&1 ;;
+    dnf|yum) "$PM" -C -q info "$pkg" >/dev/null 2>&1 ;;
+    zypper) zypper --non-interactive --no-refresh info "$pkg" >/dev/null 2>&1 ;;
+  esac
+}
+
+# Preflight is fail-closed. It rejects any transaction that appears to change
+# an installed package. The package manager still owns the final transaction,
+# and external changes between preflight and installation can cause failure.
+preflight() {
+  local output name version
+  case "$PM" in
+    apt)
+      if ! output=$(apt-get -s --no-install-recommends --no-upgrade --no-remove install "$@" 2>&1); then
+        warn "APT dependency check failed: ${output##*$'\n'}"
+        return 1
+      fi
+      if grep -Eq '^Inst [^ ]+ \[|^(Remv|Purg) ' <<<"$output"; then
+        warn 'APT wants to upgrade or remove an installed package; skipping.'
+        return 1
+      fi
+      ;;
+    pacman)
+      if ! output=$(pacman -Sp --needed --print-format '%n %v' "$@" 2>&1); then
+        warn "pacman dependency check failed: ${output##*$'\n'}"
+        return 1
+      fi
+      while read -r name version _; do
+        [[ -n "$name" && -n "$version" ]] || continue
+        if pacman -Qq "$name" >/dev/null 2>&1; then
+          warn "pacman would change installed package $name ($version); skipping."
+          return 1
+        fi
+      done <<<"$output"
+      ;;
+    dnf|yum)
+      # --assumeno declines the planned transaction; nonzero exit is normal.
+      output=$("$PM" -C --assumeno --setopt=install_weak_deps=False install "$@" 2>&1) || :
+      if ! grep -qi 'Transaction Summary' <<<"$output"; then
+        warn "DNF/YUM could not produce a valid plan: ${output##*$'\n'}"
+        return 1
+      fi
+      if grep -Eiq '(^|[[:space:]])(Upgrade|Upgrading|Downgrade|Downgrading|Remove|Removing|Reinstall|Reinstalling|Obsolet[a-z]*|Replac[a-z]*)[[:space:]:]' <<<"$output"; then
+        warn 'DNF/YUM wants to change an installed package; skipping.'
+        return 1
+      fi
+      ;;
+    zypper)
+      if ! output=$(zypper --non-interactive --no-refresh install --dry-run --no-recommends "$@" 2>&1); then
+        warn "Zypper dependency check failed: ${output##*$'\n'}"
+        return 1
+      fi
+      if grep -Eiq '(upgraded|downgraded|removed|reinstalled|replaced|vendor change)' <<<"$output"; then
+        warn 'Zypper wants to change an installed package; skipping.'
+        return 1
+      fi
+      ;;
   esac
 }
 
 install_packages() {
   case "$PM" in
-    apt) apt-get install -y --no-install-recommends "$@" ;;
+    apt) apt-get install -y --no-install-recommends --no-upgrade --no-remove "$@" ;;
     pacman) pacman -S --needed --noconfirm "$@" ;;
-    dnf|yum) "$PM" install -y "$@" ;;
-    zypper) zypper --non-interactive install --no-recommends "$@" ;;
+    dnf|yum) "$PM" -C install -y --setopt=install_weak_deps=False "$@" ;;
+    zypper) zypper --non-interactive --no-refresh install --no-recommends "$@" ;;
   esac
 }
 
 TO_INSTALL=()
-TO_INSTALL_LOGICAL=()
 ALREADY=()
 MISSING=()
-FAILED=()
+UNSAFE=()
 
-info 'Checking package names and availability...'
+info 'Checking installed packages, package availability, and dependencies...'
 for logical in "${PACKAGES[@]}"; do
   names="$(candidates_for "$logical")"
   if [[ -z "$names" ]]; then
-    warn "$logical: no equivalent configured for $PM (skipped)"
-    MISSING+=("$logical (no equivalent)")
+    MISSING+=("$logical (not applicable on $PM)")
     continue
   fi
-
   selected=''
-  # Word splitting is intentional: candidate package names never contain spaces.
+  # Candidate names do not contain whitespace; deliberate word splitting.
   for candidate in $names; do
     if is_installed "$candidate"; then
       ALREADY+=("$logical -> $candidate")
-      selected='installed'
+      selected=already
       break
     fi
     if in_repository "$candidate"; then
-      TO_INSTALL+=("$candidate")
-      TO_INSTALL_LOGICAL+=("$logical")
-      selected='available'
+      selected="$candidate"
       break
     fi
   done
   if [[ -z "$selected" ]]; then
-    warn "$logical: not found in configured repositories (tried: $names)"
-    MISSING+=("$logical (not available)")
+    MISSING+=("$logical (not in existing package indexes)")
+  elif [[ "$selected" != already ]]; then
+    if preflight "$selected"; then
+      TO_INSTALL+=("$selected")
+    else
+      UNSAFE+=("$logical -> $selected")
+    fi
   fi
 done
 
+RESULT=not_needed
 if (( ${#TO_INSTALL[@]} > 0 )); then
-  info "Installing ${#TO_INSTALL[@]} packages in one transaction..."
-  if install_packages "${TO_INSTALL[@]}"; then
-    info 'Installation transaction completed.'
+  info "Checking combined transaction for ${#TO_INSTALL[@]} missing packages..."
+  if ! preflight "${TO_INSTALL[@]}"; then
+    RESULT=blocked
+    warn 'Combined transaction unsafe. Installing NONE of the selected packages.'
   else
-    warn 'Batch install failed. Retrying individually to identify failing packages...'
-    for i in "${!TO_INSTALL[@]}"; do
-      pkg="${TO_INSTALL[$i]}"
-      logical="${TO_INSTALL_LOGICAL[$i]}"
-      if ! is_installed "$pkg" && ! install_packages "$pkg"; then
-        FAILED+=("$logical -> $pkg")
-        warn "Failed: $logical -> $pkg"
-      fi
-    done
+    info "Installing ${#TO_INSTALL[@]} missing packages without a system upgrade..."
+    if install_packages "${TO_INSTALL[@]}"; then
+      RESULT=installed
+    else
+      RESULT=failed
+      warn 'Installation failed. No automatic retry or fallback that changes packages.'
+    fi
   fi
 fi
 
@@ -280,15 +285,15 @@ printf 'Package manager:        %s\n' "$PM"
 printf 'Already installed:      %s\n' "${#ALREADY[@]}"
 printf 'Selected for install:   %s\n' "${#TO_INSTALL[@]}"
 printf 'Not available/skipped:  %s\n' "${#MISSING[@]}"
-printf 'Install failures:       %s\n' "${#FAILED[@]}"
+printf 'Unsafe/skipped:         %s\n' "${#UNSAFE[@]}"
+printf 'Batch result:           %s\n' "$RESULT"
 if (( ${#MISSING[@]} > 0 )); then
-  printf '\nMissing / skipped packages:\n'
+  printf '\nUnavailable / not applicable:\n'
   printf '  - %s\n' "${MISSING[@]}"
 fi
-if (( ${#FAILED[@]} > 0 )); then
-  printf '\nFailed packages:\n'
-  printf '  - %s\n' "${FAILED[@]}"
+if (( ${#UNSAFE[@]} > 0 )); then
+  printf '\nFailed dependency preflight:\n'
+  printf '  - %s\n' "${UNSAFE[@]}"
 fi
 printf '=====================================\n'
-
-if (( ${#FAILED[@]} > 0 )); then exit 1; fi
+[[ "$RESULT" != blocked && "$RESULT" != failed ]]
