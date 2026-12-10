@@ -148,6 +148,26 @@ bash <(curl -s https://raw.githubusercontent.com/imafaz/awesome-scripts/main/con
 
 ---
 
+### 9. Universal Linux Toolkit Installer
+**Description:** Installs a collection of Linux administration, networking, monitoring, and troubleshooting tools across Debian/Ubuntu, Arch, RHEL-based distributions, Fedora, and openSUSE. It detects the package manager, maps distribution-specific package names, skips unavailable packages, and prints an installation summary.
+
+**Usage:**
+
+```bash
+curl -fsSLo linux-toolkit-install.sh https://raw.githubusercontent.com/AfazTech/awesome-scripts/main/linux-toolkit-install/main.sh
+sudo bash linux-toolkit-install.sh
+```
+
+**Skip full system upgrade:**
+
+```bash
+sudo bash linux-toolkit-install.sh --skip-upgrade
+```
+
+**Note:** By default the script upgrades installed packages before installation. On Arch Linux, the skip-upgrade option uses existing package databases to avoid a partial upgrade; for a fully updated system use the default mode. Package availability varies by distribution and enabled repositories.
+
+---
+
 ## Contributing 🤝
 Feel free to contribute to this repository by submitting pull requests or opening issues. Your contributions are always welcome!
 
