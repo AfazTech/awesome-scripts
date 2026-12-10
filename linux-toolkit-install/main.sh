@@ -16,8 +16,8 @@ using existing package indexes. No OS upgrade, installed-package upgrade,
 repository refresh, or automatic EPEL setup is performed.
 No upgrade flags are supported.
 
-Unsafe/unavailable packages are skipped. The combined transaction is
-checked before installation; on an unsafe combined plan, nothing is installed.
+Unsafe/unavailable packages are skipped. Each new choice is checked against
+the cumulative transaction before installing. The final plan is checked again.
 HELP
 }
 
@@ -75,72 +75,81 @@ info "Package manager: $PM"
 info 'Install-only mode. No system upgrade, installed-package upgrade, or repo refresh.'
 info 'Using existing configured repositories and package indexes.'
 
-# Logical package names; automatic updater packages are deliberately excluded.
-PACKAGES=(
-  git git-lfs tmux htop btop fastfetch vim nano wget curl
-  zip unzip tar tree jq rsync bash-completion bind-utils whois
-  mtr traceroute tcpdump nload iftop iotop iperf3 socat lldpd
-  sysstat lsof nmap-ncat telnet ethtool iproute iputils psmisc
-  strace ltrace ncdu duf smartmontools nvme-cli lm_sensors
-  pciutils usbutils dmidecode parted lvm2 openssl ca-certificates
-  chrony logrotate policycoreutils-python-utils audit tuned sos
-)
+# Complete logical-package matrix: name|APT|pacman|DNF/YUM|zypper.
+# Entries are tried left-to-right. '-' means intentionally unmapped.
+# Logical netcat means the nc CLI, never the full nmap port scanner.
+read_package_matrix() {
+  cat <<'MATRIX'
+git|git|git|git|git
+git-lfs|git-lfs|git-lfs|git-lfs|git-lfs
+tmux|tmux|tmux|tmux|tmux
+htop|htop|htop|htop|htop
+btop|btop|btop|btop|btop
+fastfetch|fastfetch|fastfetch|fastfetch|fastfetch
+vim|vim|vim|vim|vim
+nano|nano|nano|nano|nano
+wget|wget|wget|wget|wget
+curl|curl|curl|curl|curl
+zip|zip|zip|zip|zip
+unzip|unzip|unzip|unzip|unzip
+tar|tar|tar|tar|tar
+tree|tree|tree|tree|tree
+jq|jq|jq|jq|jq
+rsync|rsync|rsync|rsync|rsync
+bash-completion|bash-completion|bash-completion|bash-completion|bash-completion
+bind-utils|bind9-dnsutils dnsutils|bind|bind-utils|bind-utils
+whois|whois|whois|whois|whois
+mtr|mtr-tiny mtr|mtr|mtr|mtr
+traceroute|traceroute|traceroute|traceroute|traceroute
+tcpdump|tcpdump|tcpdump|tcpdump|tcpdump
+nload|nload|nload|nload|nload
+iftop|iftop|iftop|iftop|iftop
+iotop|iotop iotop-c|iotop|iotop iotop-c|iotop iotop-c
+iperf3|iperf3|iperf3|iperf3|iperf3
+socat|socat|socat|socat|socat
+lldpd|lldpd|lldpd|lldpd|lldpd
+sysstat|sysstat|sysstat|sysstat|sysstat
+lsof|lsof|lsof|lsof|lsof
+netcat|netcat-openbsd netcat-traditional|openbsd-netcat|nmap-ncat netcat|netcat-openbsd netcat
+telnet|inetutils-telnet telnet|inetutils|telnet|telnet
+ethtool|ethtool|ethtool|ethtool|ethtool
+iproute|iproute2|iproute2|iproute|iproute2
+iputils|iputils-ping|iputils|iputils|iputils
+psmisc|psmisc|psmisc|psmisc|psmisc
+strace|strace|strace|strace|strace
+ltrace|ltrace|ltrace|ltrace|ltrace
+ncdu|ncdu|ncdu|ncdu|ncdu
+duf|duf|duf|duf|duf
+smartmontools|smartmontools|smartmontools|smartmontools|smartmontools
+nvme-cli|nvme-cli|nvme-cli|nvme-cli|nvme-cli
+lm_sensors|lm-sensors|lm_sensors|lm_sensors|sensors
+pciutils|pciutils|pciutils|pciutils|pciutils
+usbutils|usbutils|usbutils|usbutils|usbutils
+dmidecode|dmidecode|dmidecode|dmidecode|dmidecode
+parted|parted|parted|parted|parted
+lvm2|lvm2|lvm2|lvm2|lvm2
+openssl|openssl|openssl|openssl|openssl
+ca-certificates|ca-certificates|ca-certificates|ca-certificates|ca-certificates
+chrony|chrony|chrony|chrony|chrony
+logrotate|logrotate|logrotate|logrotate|logrotate
+policycoreutils-python-utils|policycoreutils-python-utils|-|policycoreutils-python-utils|policycoreutils-python-utils
+audit|auditd|audit|audit|audit
+tuned|tuned|tuned|tuned|tuned
+sos|sos sosreport|-|sos|sos sosreport
+MATRIX
+}
 
-# Return ordered candidate package names for a given distribution family.
-# Empty mapping means no safe, close equivalent was selected.
-candidates_for() {
-  local logical="$1"
-  case "$logical" in
-    bind-utils)
-      case "$PM" in
-        apt) echo 'bind9-dnsutils dnsutils' ;;
-        pacman) echo 'bind' ;;
-        *) echo 'bind-utils' ;;
-      esac ;;
-    nmap-ncat)
-      case "$PM" in
-        apt) echo 'netcat-openbsd netcat-traditional' ;;
-        pacman) echo 'openbsd-netcat' ;;
-        zypper) echo 'netcat-openbsd netcat' ;;
-        *) echo 'nmap-ncat' ;;
-      esac ;;
-    telnet)
-      case "$PM" in
-        apt) echo 'inetutils-telnet telnet' ;;
-        pacman) echo 'inetutils' ;;
-        *) echo 'telnet' ;;
-      esac ;;
-    iproute)
-      case "$PM" in
-        apt|pacman|zypper) echo 'iproute2' ;;
-        *) echo 'iproute' ;;
-      esac ;;
-    iputils)
-      case "$PM" in
-        apt) echo 'iputils-ping' ;;
-        *) echo 'iputils' ;;
-      esac ;;
-    lm_sensors)
-      case "$PM" in
-        apt) echo 'lm-sensors' ;;
-        *) echo 'lm_sensors' ;;
-      esac ;;
-    audit)
-      case "$PM" in
-        apt) echo 'auditd' ;;
-        *) echo 'audit' ;;
-      esac ;;
-    sos)
-      case "$PM" in
-        apt|pacman) echo 'sosreport sos' ;;
-        *) echo 'sos' ;;
-      esac ;;
-    policycoreutils-python-utils)
-      case "$PM" in
-        pacman) echo '' ;;
-        *) echo 'policycoreutils-python-utils' ;;
-      esac ;;
-    *) echo "$logical" ;;
+existing_command_for() {
+  case "$1" in
+    bind-utils) echo dig ;;
+    mtr) echo mtr ;;
+    netcat) echo nc ;;
+    telnet) echo telnet ;;
+    iproute) echo ip ;;
+    iputils) echo ping ;;
+    lm_sensors) echo sensors ;;
+    sos) echo 'sos sosreport' ;;
+    *) echo '' ;;
   esac
 }
 
@@ -156,7 +165,7 @@ is_installed() {
 in_repository() {
   local pkg="$1"
   case "$PM" in
-    apt) apt-cache show "$pkg" 2>/dev/null | grep -q '^Package: ' ;;
+    apt) apt-cache show "$pkg" 2>/dev/null | grep '^Package: ' >/dev/null ;;
     pacman) pacman -Si "$pkg" >/dev/null 2>&1 ;;
     dnf|yum) "$PM" -C -q info "$pkg" >/dev/null 2>&1 ;;
     zypper) zypper --non-interactive --no-refresh info "$pkg" >/dev/null 2>&1 ;;
@@ -230,51 +239,75 @@ TO_INSTALL=()
 ALREADY=()
 MISSING=()
 UNSAFE=()
+COUNT=0
 
-info 'Checking installed packages, package availability, and dependencies...'
-for logical in "${PACKAGES[@]}"; do
-  names="$(candidates_for "$logical")"
-  if [[ -z "$names" ]]; then
-    MISSING+=("$logical (not applicable on $PM)")
+info 'Checking package candidates and dependency plans...'
+while IFS='|' read -r logical apt_pkg arch_pkg rpm_pkg suse_pkg; do
+  [[ -n "$logical" ]] || continue
+  ((COUNT+=1))
+  case "$PM" in
+    apt) names="$apt_pkg" ;;
+    pacman) names="$arch_pkg" ;;
+    dnf|yum) names="$rpm_pkg" ;;
+    zypper) names="$suse_pkg" ;;
+  esac
+  if [[ -z "$names" || "$names" == '-' ]]; then
+    MISSING+=("$logical (not mapped on $PM)")
     continue
   fi
-  selected=''
-  # Candidate names do not contain whitespace; deliberate word splitting.
+
+  # Check every installed alternative before choosing a new package.
+  found=''
   for candidate in $names; do
     if is_installed "$candidate"; then
       ALREADY+=("$logical -> $candidate")
-      selected=already
-      break
-    fi
-    if in_repository "$candidate"; then
-      selected="$candidate"
+      found=installed
       break
     fi
   done
-  if [[ -z "$selected" ]]; then
-    MISSING+=("$logical (not in existing package indexes)")
-  elif [[ "$selected" != already ]]; then
-    if preflight "$selected"; then
-      TO_INSTALL+=("$selected")
-    else
-      UNSAFE+=("$logical -> $selected")
+  if [[ -n "$found" ]]; then continue; fi
+  for command_name in $(existing_command_for "$logical"); do
+    if command -v "$command_name" >/dev/null 2>&1; then
+      ALREADY+=("$logical -> available command $command_name")
+      found=installed
+      break
     fi
+  done
+  if [[ -n "$found" ]]; then continue; fi
+
+  attempted=0
+  for candidate in $names; do
+    if ! in_repository "$candidate"; then continue; fi
+    ((attempted+=1))
+    # The entire cumulative transaction must remain install-only.
+    if preflight "${TO_INSTALL[@]}" "$candidate"; then
+      TO_INSTALL+=("$candidate")
+      found=selected
+      break
+    fi
+  done
+  if [[ "$found" == selected ]]; then
+    :
+  elif ((attempted == 0)); then
+    MISSING+=("$logical (not in configured repositories: $names)")
+  else
+    UNSAFE+=("$logical (dependency preflight failed)")
   fi
-done
+done < <(read_package_matrix)
 
 RESULT=not_needed
 if (( ${#TO_INSTALL[@]} > 0 )); then
-  info "Checking combined transaction for ${#TO_INSTALL[@]} missing packages..."
+  info "Final dependency preflight for ${#TO_INSTALL[@]} packages..."
   if ! preflight "${TO_INSTALL[@]}"; then
     RESULT=blocked
-    warn 'Combined transaction unsafe. Installing NONE of the selected packages.'
+    warn 'Unsafe combined transaction; installing nothing.'
   else
-    info "Installing ${#TO_INSTALL[@]} missing packages without a system upgrade..."
+    info "Installing ${#TO_INSTALL[@]} missing packages (without system upgrade)..."
     if install_packages "${TO_INSTALL[@]}"; then
       RESULT=installed
     else
       RESULT=failed
-      warn 'Installation failed. No automatic retry or fallback that changes packages.'
+      warn 'Install transaction failed; no automatic upgrade or partial retry.'
     fi
   fi
 fi
@@ -282,13 +315,14 @@ fi
 printf '\n========== INSTALL SUMMARY ==========\n'
 printf 'Distribution:           %s\n' "$DISTRO"
 printf 'Package manager:        %s\n' "$PM"
+printf 'Mapped package entries: %s\n' "$COUNT"
 printf 'Already installed:      %s\n' "${#ALREADY[@]}"
 printf 'Selected for install:   %s\n' "${#TO_INSTALL[@]}"
 printf 'Not available/skipped:  %s\n' "${#MISSING[@]}"
 printf 'Unsafe/skipped:         %s\n' "${#UNSAFE[@]}"
 printf 'Batch result:           %s\n' "$RESULT"
 if (( ${#MISSING[@]} > 0 )); then
-  printf '\nUnavailable / not applicable:\n'
+  printf '\nUnavailable / intentionally unmapped:\n'
   printf '  - %s\n' "${MISSING[@]}"
 fi
 if (( ${#UNSAFE[@]} > 0 )); then

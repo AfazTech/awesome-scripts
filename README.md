@@ -149,7 +149,7 @@ bash <(curl -s https://raw.githubusercontent.com/imafaz/awesome-scripts/main/con
 ---
 
 ### 9. Universal Linux Toolkit Installer
-**Description:** Installs administration, networking, monitoring, and troubleshooting tools on Debian/Ubuntu, Arch, RHEL-based distributions, Fedora, and openSUSE. It detects the package manager, maps package names, skips unavailable packages, and checks dependency transactions before installing.
+**Description:** A self-contained, cross-distribution **install-only** toolkit for 56 administration, networking, monitoring, and troubleshooting tools (Debian/Ubuntu, Arch, Fedora/RHEL, openSUSE). Package names are explicitly mapped for each package-manager family.
 
 **Usage:**
 
@@ -158,9 +158,17 @@ curl -fsSLo linux-toolkit-install.sh https://raw.githubusercontent.com/AfazTech/
 sudo bash linux-toolkit-install.sh
 ```
 
-**Install only:** The script does **not** run any OS update, upgrade, repository refresh, or install automatic updater tools. It has **no upgrade flag** and does not add EPEL repositories. It uses existing package metadata and skips unsafe packages. If the combined package transaction requires upgrades/removals of existing software, it refuses the transaction.
+**One-line run:**
 
-On Arch Linux, package installation can be refused when existing repository databases and installed packages are out of sync. Resolve this separately rather than letting an installer upgrade the system.
+```bash
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/AfazTech/awesome-scripts/main/linux-toolkit-install/main.sh)"
+```
+
+**Safety:** No OS or installed-package upgrades, repository refreshes, EPEL changes, or upgrade flags. It uses existing repository indexes, tries mapped alternatives in order, and skips unavailable or unsafe package candidates. Every candidate is evaluated against the current cumulative plan, followed by one final dependency check. If the combined plan is unsafe, no package installation starts. Package availability still depends on enabled repositories and distro release.
+
+**Reference:** [Complete 56-package compatibility matrix](linux-toolkit-install/PACKAGE_MATRIX.md) (all mappings, exceptions, and source links).
+
+**Verification:** Package-name references and simulated safe/unsafe installation scenarios were checked for apt, pacman, dnf, and zypper; end-to-end installation was observed only on Arch Linux. Other distros need real-world validation.
 
 ---
 
